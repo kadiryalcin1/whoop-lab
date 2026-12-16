@@ -28,14 +28,14 @@ Windows (PowerShell):
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-**b) Claude Desktop'a ekle.** Claude Desktop → Ayarlar → Developer → *Edit Config*. Açılan `claude_desktop_config.json` dosyasına şunu yaz (`<KULLANICI>` yerine GitHub kullanıcı adın):
+**b) Claude Desktop'a ekle.** Claude Desktop → Ayarlar → Developer → *Edit Config*. Açılan `claude_desktop_config.json` dosyasına şunu yaz (`kadiryalcin1` yerine GitHub kullanıcı adın):
 
 ```json
 {
   "mcpServers": {
     "whoop-lab": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/<KULLANICI>/whoop-lab", "whoop-lab"],
+      "args": ["--from", "git+https://github.com/kadiryalcin1/whoop-lab", "whoop-lab"],
       "env": { "WHOOP_LAB_DEMO": "1" }
     }
   }
@@ -65,10 +65,10 @@ macOS / Linux:
 export WHOOP_CLIENT_ID="..." WHOOP_CLIENT_SECRET="..."
 ```
 ```bash
-uvx --from git+https://github.com/<KULLANICI>/whoop-lab whoop-lab login
+uvx --from git+https://github.com/kadiryalcin1/whoop-lab whoop-lab login
 ```
 ```bash
-uvx --from git+https://github.com/<KULLANICI>/whoop-lab whoop-lab sync
+uvx --from git+https://github.com/kadiryalcin1/whoop-lab whoop-lab sync
 ```
 
 Tarayıcı açılır, WHOOP'a izin verirsin, token `~/.whoop-lab/token.json` dosyasına kaydedilir. `sync` 2 yıllık geçmişi indirir.
@@ -111,7 +111,7 @@ Tüm veriler **kendi bilgisayarında** (`~/.whoop-lab/`) durur. Hiçbir sunucuya
 ## Geliştirici
 
 ```bash
-git clone https://github.com/<KULLANICI>/whoop-lab && cd whoop-lab
+git clone https://github.com/kadiryalcin1/whoop-lab && cd whoop-lab
 ```
 ```bash
 uv venv && uv pip install -e ".[dev]"
