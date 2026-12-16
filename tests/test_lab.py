@@ -153,7 +153,7 @@ def test_client_pagination_and_sync(monkeypatch):
         nxt = str(page + 1) if (page + 1) * 25 < len(recs) else None
         return httpx.Response(200, json={"records": chunk, "next_token": nxt})
 
-    c = client.WhoopClient(token_provider=lambda: "TEST")
+    c = client.WhoopClient(token_provider=lambda: "TEST", max_per_minute=0)
     c._http = httpx.Client(base_url="https://api.prod.whoop.com/developer/v2", transport=httpx.MockTransport(handler))
     res = client.sync(client=c)
     assert res["cekilen_kayit"]["sleep"] == len(data["sleep"])
@@ -178,3 +178,66 @@ def test_mcp_tool_call_end_to_end():
     res = asyncio.run(mcp.call_tool("ramadan_report", {"year": 2026}))
     text = str(res)
     assert "bulgular" in text
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += max(0.0, s)
+
+
+def _mock_api(data, clock, sent, limit_429_after=None):
+    def handler(req: httpx.Request):
+        sent.append(clock.t)
+        recent = [t for t in sent if clock.t - t < 60]
+        if limit_429_after is not None and len(recent) > limit_429_after:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        clock.t += 0.2  # her istek ~200 ms
+        kind = {"/developer/v2/cycle": "cycle", "/developer/v2/recovery": "recovery",
+                "/developer/v2/activity/sleep": "sleep", "/developer/v2/activity/workout": "workout"}.get(req.url.path)
+        if kind is None:
+            return httpx.Response(200, json={})
+        recs = data[kind]
+        page = int(req.url.params.get("nextToken", "0"))
+        nxt = str(page + 1) if (page + 1) * 25 < len(recs) else None
+        return httpx.Response(200, json={"records": recs[page * 25:(page + 1) * 25], "next_token": nxt})
+    return handler
+
+
+def test_two_year_sync_respects_rate_limit(monkeypatch):
+    monkeypatch.delenv("WHOOP_LAB_DEMO")
+    from whoop_lab import client, demo, store
+
+    data = demo.generate(end=END, days=730)
+    clock, sent = FakeClock(), []
+    c = client.WhoopClient(token_provider=lambda: "T", sleep=clock.sleep, clock=clock.now)
+    c._http = httpx.Client(base_url="https://api.prod.whoop.com/developer/v2",
+                           transport=httpx.MockTransport(_mock_api(data, clock, sent, limit_429_after=100)))
+    client.sync(client=c)
+    assert c.requests_made > 100  # gerçekten limitin üstünde istek gerekiyordu
+    worst = max(sum(1 for u in sent if t <= u < t + 60) for t in sent)
+    assert worst <= 90
+    assert store.count("recovery") == 730
+
+
+def test_429_is_retried(monkeypatch):
+    monkeypatch.delenv("WHOOP_LAB_DEMO")
+    from whoop_lab import client
+
+    clock, calls = FakeClock(), []
+
+    def handler(req):
+        calls.append(clock.t)
+        if len(calls) < 3:
+            return httpx.Response(429, headers={"Retry-After": "7"})
+        return httpx.Response(200, json={"records": [], "next_token": None})
+
+    c = client.WhoopClient(token_provider=lambda: "T", sleep=clock.sleep, clock=clock.now)
+    c._http = httpx.Client(base_url="https://x/developer/v2", transport=httpx.MockTransport(handler))
+    assert c.collection("cycle", dt.datetime(2026, 1, 1)) == []
+    assert len(calls) == 3 and clock.t >= 14

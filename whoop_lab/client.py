@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import time
+from collections import deque
 
 import httpx
 
@@ -18,20 +19,49 @@ COLLECTIONS = {
 }
 
 
+# WHOOP limitleri: dakikada 100, günde 10.000 istek. Payı bırakıp dakikada en fazla 90 istek atıyoruz.
+MAX_PER_MINUTE = 90
+
+
 class WhoopClient:
-    def __init__(self, token_provider=auth.access_token):
+    def __init__(self, token_provider=auth.access_token, max_per_minute: int = MAX_PER_MINUTE,
+                 sleep=time.sleep, clock=time.monotonic):
         self._token_provider = token_provider
         self._http = httpx.Client(base_url=config.API_BASE, timeout=30)
+        self._max = max_per_minute
+        self._sleep = sleep
+        self._clock = clock
+        self._sent: deque[float] = deque()
+        self.requests_made = 0
+
+    def _throttle(self) -> None:
+        if not self._max:
+            return
+        now = self._clock()
+        while self._sent and now - self._sent[0] >= 60:
+            self._sent.popleft()
+        if len(self._sent) >= self._max:
+            self._sleep(60 - (now - self._sent[0]) + 0.1)
+            now = self._clock()
+            while self._sent and now - self._sent[0] >= 60:
+                self._sent.popleft()
+        self._sent.append(now)
 
     def _get(self, path: str, params: dict | None = None) -> dict:
-        for attempt in range(5):
+        for attempt in range(6):
+            self._throttle()
             headers = {
                 "Authorization": f"Bearer {self._token_provider()}",
                 "User-Agent": config.USER_AGENT,
             }
             resp = self._http.get(path, params=params, headers=headers)
+            self.requests_made += 1
             if resp.status_code == 429:
-                time.sleep(float(resp.headers.get("Retry-After", 2 ** attempt)))
+                try:
+                    wait = float(resp.headers.get("Retry-After", ""))
+                except ValueError:
+                    wait = min(60.0, 5.0 * 2 ** attempt)
+                self._sleep(wait)
                 continue
             if resp.status_code == 401 and attempt == 0:
                 tok = auth.load_token()
@@ -83,4 +113,6 @@ def sync(days: int | None = None, client: WhoopClient | None = None) -> dict:
         store.set_meta("profile", json.dumps(client.profile()))
     except Exception:  # profil isteğe bağlı
         pass
-    return {"baslangic": start.date().isoformat(), "cekilen_kayit": counts}
+    return {"baslangic": start.date().isoformat(), "cekilen_kayit": counts,
+            "api_istegi": client.requests_made,
+            "not": "WHOOP limiti: dakikada 100, günde 10.000 istek. whoop-lab dakikada en fazla 90 istek atar."}
