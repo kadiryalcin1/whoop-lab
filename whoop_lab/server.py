@@ -21,9 +21,33 @@ mcp = FastMCP(
 )
 
 
-def _ensure_data():
+AUTO_SYNC_MINUTES = 60
+
+
+def _ensure_data() -> str | None:
+    """Veri yoksa ya da son senkron 1 saatten eskiyse WHOOP'tan yenilerini çeker.
+    Ağ hatasında önbellekteki veriyle devam eder ve bir not döndürür."""
     if store.count("sleep") == 0:
         client.sync()
+        return None
+    if config.demo_mode():
+        return None
+    last = store.get_meta("last_sync")
+    if last:
+        age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last)
+        if age < dt.timedelta(minutes=AUTO_SYNC_MINUTES):
+            return None
+    try:
+        client.sync()
+        return None
+    except Exception as e:  # çevrimdışı vb.
+        return f"Otomatik güncelleme yapılamadı ({e}); önbellekteki veri kullanıldı."
+
+
+def _with_note(result: dict, note: str | None) -> dict:
+    if note and isinstance(result, dict):
+        result = {**result, "guncelleme_notu": note}
+    return result
 
 
 @mcp.tool()
@@ -43,7 +67,8 @@ def status() -> dict:
 
 @mcp.tool()
 def sync(days: int | None = None) -> dict:
-    """WHOOP'tan yeni verileri çeker. İlk çalıştırmada 2 yıl geriye gider.
+    """WHOOP'tan yeni verileri hemen çeker (diğer araçlar zaten saatte bir kendiliğinden günceller).
+    İlk çalıştırmada 2 yıl geriye gider.
     `days` verilirse o kadar gün geriden yeniden çeker."""
     return client.sync(days)
 
@@ -53,7 +78,7 @@ def daily_data(start: str | None = None, end: str | None = None, metrics: list[s
     """Gün bazlı tablo (tarih = uyanış günü). Satırda o sabahki recovery/HRV/RHR, önceki gecenin
     uykusu ve o günün strain'i bulunur. `metrics` ile sütun seçilebilir. Tarih biçimi YYYY-AA-GG.
     Varsayılan: son 30 gün."""
-    _ensure_data()
+    note = _ensure_data()
     rows = daily.build()
     if not start and rows:
         start = (dt.date.fromisoformat(rows[-1]["date"]) - dt.timedelta(days=29)).isoformat()
@@ -62,15 +87,15 @@ def daily_data(start: str | None = None, end: str | None = None, metrics: list[s
         rows = [{"date": r["date"], **{m: r.get(m) for m in metrics}} for r in rows]
     else:
         rows = [{k: v for k, v in r.items() if k not in ("sleep_id",)} for r in rows]
-    return {"satir_sayisi": len(rows), "metrik_aciklamalari": daily.METRICS, "satirlar": rows}
+    return _with_note({"satir_sayisi": len(rows), "metrik_aciklamalari": daily.METRICS, "satirlar": rows}, note)
 
 
 @mcp.tool()
 def trend_report(days: int = 90) -> dict:
     """Son N günün özeti: son 7 günün kişisel 60 günlük bazdan sapması (z-skoru), erken uyarılar
     (RHR↑ + HRV↓ vb.), haftanın günlerine göre recovery, strain→recovery ilişkisi, yatış düzeni."""
-    _ensure_data()
-    return insights.trend_report(days)
+    note = _ensure_data()
+    return _with_note(insights.trend_report(days), note)
 
 
 # ------------------------------------------------------------------ deneyler
@@ -138,19 +163,16 @@ def analyze_experiment(experiment_id: int) -> dict:
     """Deney sonucunu analiz eder: ham ve kovaryat (önceki gün strain, hafta sonu, zaman trendi)
     düzeltmeli fark, %90 bootstrap güven aralığı, tasarıma uygun randomizasyon testi p değeri,
     etkiyi netleştirmek için gereken tahmini gün. Deney bitmeden de ara sonuç verir."""
-    try:
-        client.sync()
-    except Exception:  # çevrimdışıysa önbellekteki veriyle devam
-        pass
-    return experiments.analyze(experiment_id)
+    note = _ensure_data()
+    return _with_note(experiments.analyze(experiment_id), note)
 
 
 @mcp.tool()
 def compare_dates(dates: list[str], metric: str = "hrv") -> dict:
     """Geriye dönük karşılaştırma: verilen akşamlardan (ör. kullanıcının alkol aldığı, geç yediği
     günler) sonraki sabahlar vs diğer sabahlar. Gözlemseldir; nedensellik iddiası için deney öner."""
-    _ensure_data()
-    return experiments.compare_dates(dates, metric)
+    note = _ensure_data()
+    return _with_note(experiments.compare_dates(dates, metric), note)
 
 
 # ------------------------------------------------------------------ dış veri
@@ -160,8 +182,8 @@ def correlate_daily_values(values: dict[str, float], label: str) -> dict:
     Takvim için: Google Calendar bağlayıcısıyla her gün için toplantı saatini (ya da sayısını)
     hesapla, {"2026-11-03": 4.5, ...} biçiminde ve label="toplantı saati" ile çağır.
     Aynı araç kafein bardağı, adım sayısı, ekran süresi, iş stresi puanı gibi şeyler için de olur."""
-    _ensure_data()
-    return insights.correlate_daily_values(values, label)
+    note = _ensure_data()
+    return _with_note(insights.correlate_daily_values(values, label), note)
 
 
 @mcp.tool()
@@ -169,8 +191,8 @@ def weather_sleep_analysis(city: str | None = None, latitude: float | None = Non
                            longitude: float | None = None, days: int = 365) -> dict:
     """Gece dış sıcaklığı ve nemin uyku verimliliği, derin uyku, solunum hızı ve HRV üzerindeki etkisi.
     Open-Meteo arşivi kullanılır (ücretsiz, anahtar gerekmez). Şehir adı ya da koordinat ver."""
-    _ensure_data()
-    return insights.weather_sleep_analysis(city, latitude, longitude, days)
+    note = _ensure_data()
+    return _with_note(insights.weather_sleep_analysis(city, latitude, longitude, days), note)
 
 
 @mcp.tool()
@@ -178,16 +200,16 @@ def ramadan_report(year: int | None = None, start: str | None = None, end: str |
     """Ramazan modu: Ramazan öncesi 4 hafta / Ramazan / sonrası 4 hafta karşılaştırması, haftalık
     adaptasyon seyri, sahur yüzünden bölünen uyku oranı. Yıl verilmezse en son Ramazan.
     Tarihler Türkiye (Diyanet) takvimine göre; farklıysa start/end ver."""
-    _ensure_data()
-    return insights.ramadan_report(year, start, end)
+    note = _ensure_data()
+    return _with_note(insights.ramadan_report(year, start, end), note)
 
 
 @mcp.tool()
 def generate_wrapped(period: str = "yil", year: int | None = None) -> dict:
     """Spotify Wrapped tarzı paylaşılabilir kartlar (HTML dosyası). period: 'yil' ya da '30gun'.
     Dönen dosya yolunu kullanıcıya ver; tarayıcıda açıp ekran görüntüsü alabilir."""
-    _ensure_data()
-    return wrapped.generate(period, year)
+    note = _ensure_data()
+    return _with_note(wrapped.generate(period, year), note)
 
 
 def main():

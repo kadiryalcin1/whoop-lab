@@ -241,3 +241,28 @@ def test_429_is_retried(monkeypatch):
     c._http = httpx.Client(base_url="https://x/developer/v2", transport=httpx.MockTransport(handler))
     assert c.collection("cycle", dt.datetime(2026, 1, 1)) == []
     assert len(calls) == 3 and clock.t >= 14
+
+
+def test_auto_sync_when_stale(monkeypatch):
+    monkeypatch.delenv("WHOOP_LAB_DEMO")
+    from whoop_lab import client, demo, server, store
+
+    data = demo.generate(end=END, days=120)
+    for k, v in data.items():
+        store.upsert(k, v)
+    calls = []
+    monkeypatch.setattr(client, "sync", lambda *a, **k: calls.append(1) or {})
+
+    store.set_meta("last_sync", dt.datetime.now(dt.timezone.utc).isoformat())
+    assert "guncelleme_notu" not in server.trend_report(30) and calls == []
+
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3)
+    store.set_meta("last_sync", old.isoformat())
+    server.trend_report(30)
+    assert calls == [1]
+
+    def boom(*a, **k):
+        raise RuntimeError("internet yok")
+    monkeypatch.setattr(client, "sync", boom)
+    res = server.trend_report(30)
+    assert "internet yok" in res["guncelleme_notu"] and res["gun_sayisi"] == 30
